@@ -1,15 +1,149 @@
 services:
-  db:
-    image: postgres:16-alpine
+  supabase-db:
+    container_name: supabase-db
+    image: groonga/pgroonga:latest-debian-16
     environment:
-      POSTGRES_DB: supavault
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: postgres
     ports:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./supabase/migrations:/docker-entrypoint-initdb.d
+      - ./supabase/auth-bootstrap.sql:/docker-entrypoint-initdb.d/00-auth-bootstrap.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  db-migrate:
+    container_name: db-migrate
+    image: postgres:16-alpine
+    volumes:
+      - ./supabase/migrations:/migrations:ro
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    depends_on:
+      supabase-auth:
+        condition: service_healthy
+    command: >
+      sh -c "psql -h supabase-db -U postgres -d postgres -f /migrations/001_initial.sql"
+    restart: "no"
+
+  supabase-auth:
+    container_name: supabase-auth
+    image: supabase/gotrue:v2.164.0
+    environment:
+      GOTRUE_API_HOST: 0.0.0.0
+      PORT: 9999
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:-postgres}@supabase-db:5432/postgres?search_path=auth
+      GOTRUE_SITE_URL: ${APP_URL:-http://localhost:3000}
+      API_EXTERNAL_URL: http://localhost:8001
+      GOTRUE_API_EXTERNAL_URL: http://localhost:8001
+      GOTRUE_JWT_SECRET: ${SUPABASE_JWT_SECRET}
+      GOTRUE_JWT_EXP: 3600
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+      GOTRUE_MAILER_AUTOCONFIRM: "true"
+      GOTRUE_SMS_AUTOCONFIRM: "true"
+      GOTRUE_DISABLE_SIGNUP: "false"
+      GOTRUE_CORS_ALLOWED_HEADERS: "Authorization,apikey,X-Client-Info,Content-Type,Accept-Profile,Accept-Encoding"
+    depends_on:
+      supabase-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:9999/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  supabase-gateway:
+    container_name: supabase-gateway
+    image: nginx:alpine
+    ports:
+      - "8001:80"
+    volumes:
+      - ./supabase/gateway.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      supabase-auth:
+        condition: service_healthy
+
+  api:
+    container_name: api
+    build: ./api
+    ports:
+      - "8000:8000"
+    env_file: .env
+    environment:
+      CONVERTER_URL: http://converter:8000
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@supabase-db:5432/postgres
+      SUPABASE_URL: http://supabase-gateway:80
+    depends_on:
+      converter:
+        condition: service_healthy
+      supabase-gateway:
+        condition: service_started
+      db-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  mcp:
+    container_name: mcp
+    build: ./mcp
+    ports:
+      - "8080:8080"
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@supabase-db:5432/postgres
+      SUPABASE_URL: http://supabase-gateway:80
+    depends_on:
+      supabase-gateway:
+        condition: service_started
+      db-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  converter:
+    container_name: converter
+    build: ./converter
+    env_file: .env
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  web:
+    container_name: web
+    build:
+      context: ./web
+      args:
+        NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL}
+        NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY}
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL}
+        NEXT_PUBLIC_MCP_URL: ${NEXT_PUBLIC_MCP_URL}
+    environment:
+      SUPABASE_URL: http://supabase-gateway:80
+    ports:
+      - "3000:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+      mcp:
+        condition: service_healthy
 
 volumes:
   pgdata:

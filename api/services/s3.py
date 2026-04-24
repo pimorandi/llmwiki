@@ -4,6 +4,7 @@ import logging
 from pathlib import Path
 
 import aioboto3
+from botocore.config import Config
 
 from config import settings
 
@@ -18,9 +19,15 @@ class S3Service:
             region_name=settings.AWS_REGION,
         )
         self._bucket = settings.S3_BUCKET
+        self._endpoint_url = settings.S3_ENDPOINT_URL or None
+        self._client_config = Config(
+            s3={"addressing_style": "path"},
+            request_checksum_calculation="when_required",
+            response_checksum_validation="when_required",
+        ) if self._endpoint_url else None
 
     async def upload_bytes(self, key: str, data: bytes, content_type: str = "application/octet-stream"):
-        async with self._session.client("s3") as s3:
+        async with self._session.client("s3", endpoint_url=self._endpoint_url, config=self._client_config) as s3:
             await s3.put_object(Bucket=self._bucket, Key=key, Body=data, ContentType=content_type)
 
     async def upload_file(self, key: str, file_path: str, content_type: str = "application/octet-stream"):
@@ -28,7 +35,7 @@ class S3Service:
         await self.upload_bytes(key, data, content_type)
 
     async def generate_presigned_get(self, key: str, expires_in: int = 3600) -> str:
-        async with self._session.client("s3") as s3:
+        async with self._session.client("s3", endpoint_url=self._endpoint_url, config=self._client_config) as s3:
             return await s3.generate_presigned_url(
                 "get_object",
                 Params={"Bucket": self._bucket, "Key": key},
@@ -36,7 +43,7 @@ class S3Service:
             )
 
     async def generate_presigned_put(self, key: str, content_type: str = "application/pdf", expires_in: int = 3600) -> str:
-        async with self._session.client("s3") as s3:
+        async with self._session.client("s3", endpoint_url=self._endpoint_url, config=self._client_config) as s3:
             return await s3.generate_presigned_url(
                 "put_object",
                 Params={"Bucket": self._bucket, "Key": key, "ContentType": content_type},
@@ -44,7 +51,7 @@ class S3Service:
             )
 
     async def download_bytes(self, key: str) -> bytes:
-        async with self._session.client("s3") as s3:
+        async with self._session.client("s3", endpoint_url=self._endpoint_url, config=self._client_config) as s3:
             resp = await s3.get_object(Bucket=self._bucket, Key=key)
             return await resp["Body"].read()
 

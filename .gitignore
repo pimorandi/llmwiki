@@ -20,6 +20,8 @@ dist/
 # Python
 __pycache__/
 *.pyc
+dev_notebook.ipynb
+
 
 # IDE
 .idea/

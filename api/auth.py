@@ -44,29 +44,45 @@ async def get_current_user(request: Request) -> str:
         raise HTTPException(status_code=401, detail="Invalid token")
 
     kid = header.get("kid")
-    if not kid:
-        raise HTTPException(status_code=401, detail="Token missing kid header")
+    alg = header.get("alg", "")
 
-    if kid not in _jwks_cache:
-        if time.monotonic() - _jwks_last_fetch >= _JWKS_MIN_REFRESH:
-            await _fetch_jwks()
+    # Try JWKS-based verification (cloud Supabase / ES256 / RS256)
+    if kid:
         if kid not in _jwks_cache:
-            raise HTTPException(status_code=401, detail="Unknown signing key")
+            if time.monotonic() - _jwks_last_fetch >= _JWKS_MIN_REFRESH:
+                await _fetch_jwks()
+        if kid in _jwks_cache:
+            jwk = _jwks_cache[kid]
+            try:
+                payload = jwt.decode(
+                    token,
+                    jwk.key,
+                    algorithms=["ES256", "RS256", "HS256"],
+                    audience="authenticated",
+                )
+                user_id = payload.get("sub")
+                if not user_id:
+                    raise HTTPException(status_code=401, detail="Token missing sub claim")
+                return user_id
+            except jwt.InvalidTokenError as e:
+                logger.warning("JWKS verification failed: %s", e)
 
-    jwk = _jwks_cache[kid]
-    try:
-        payload = jwt.decode(
-            token,
-            jwk.key,
-            algorithms=["ES256"],
-            audience="authenticated",
-        )
-    except jwt.InvalidTokenError as e:
-        logger.debug("JWT verification failed: %s", e)
-        raise HTTPException(status_code=401, detail="Invalid token")
+    # Fall back to direct HS256 verification for local GoTrue
+    if settings.SUPABASE_JWT_SECRET and alg == "HS256":
+        try:
+            payload = jwt.decode(
+                token,
+                settings.SUPABASE_JWT_SECRET,
+                algorithms=["HS256"],
+                options={"verify_aud": False},
+            )
+            user_id = payload.get("sub")
+            if not user_id:
+                raise HTTPException(status_code=401, detail="Token missing sub claim")
+            return user_id
+        except jwt.InvalidTokenError as e:
+            logger.warning("HS256 fallback failed (alg=%s, secret_set=%s): %s", alg, bool(settings.SUPABASE_JWT_SECRET), e)
+    else:
+        logger.warning("HS256 fallback skipped (alg=%s, secret_set=%s)", alg, bool(settings.SUPABASE_JWT_SECRET))
 
-    user_id = payload.get("sub")
-    if not user_id:
-        raise HTTPException(status_code=401, detail="Token missing sub claim")
-
-    return user_id
+    raise HTTPException(status_code=401, detail="Invalid token")

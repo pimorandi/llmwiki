@@ -3,10 +3,14 @@ import { cookies } from "next/headers";
 
 export async function createClient() {
   const cookieStore = await cookies();
+  const publicUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
   return createServerClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    (process.env.SUPABASE_URL || publicUrl)!,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
     {
+      auth: {
+        storageKey: `sb-${new URL(publicUrl).hostname}-auth-token`,
+      },
       cookies: {
         getAll() {
           return cookieStore.getAll();

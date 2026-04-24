@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     AWS_SECRET_ACCESS_KEY: str = ""
     AWS_REGION: str = "us-east-1"
     S3_BUCKET: str = "supavault-documents"
+    S3_ENDPOINT_URL: str = ""
     MISTRAL_API_KEY: str = ""
     PDF_BACKEND: str = "pdf_oxide"  # "pdf_oxide" or "mistral"
     STAGE: str = "dev"

@@ -23,6 +23,7 @@ def _get_jwks_client() -> PyJWKClient:
 class SupabaseTokenVerifier(TokenVerifier):
 
     async def verify_token(self, token: str) -> AccessToken | None:
+        # Try JWKS-based verification (cloud Supabase / ES256 / RS256)
         try:
             signing_key = await asyncio.to_thread(
                 _get_jwks_client().get_signing_key_from_jwt, token
@@ -30,12 +31,28 @@ class SupabaseTokenVerifier(TokenVerifier):
             payload = pyjwt.decode(
                 token,
                 signing_key.key,
-                algorithms=["RS256", "ES256"],
+                algorithms=["RS256", "ES256", "HS256"],
                 audience="authenticated",
             )
         except Exception as e:
-            logger.debug("JWT verification failed: %s", e)
-            return None
+            logger.debug("JWKS verification failed: %s", e)
+
+            # Fall back to direct HS256 verification for local GoTrue
+            if not settings.SUPABASE_JWT_SECRET:
+                return None
+            try:
+                header = pyjwt.get_unverified_header(token)
+                if header.get("alg") != "HS256":
+                    return None
+                payload = pyjwt.decode(
+                    token,
+                    settings.SUPABASE_JWT_SECRET,
+                    algorithms=["HS256"],
+                    options={"verify_aud": False},
+                )
+            except Exception as e2:
+                logger.debug("HS256 fallback verification failed: %s", e2)
+                return None
 
         sub = payload.get("sub", "")
         if not sub:
